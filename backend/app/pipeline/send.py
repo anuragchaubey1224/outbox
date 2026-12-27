@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.db.models import Application, dedupe_key, utcnow
+from app.db.models import Application, User, dedupe_key, utcnow
 from app.db.repo import (
     DuplicateHit,
     find_duplicate,
@@ -42,13 +42,16 @@ class SendDecision:
     retry_of: Application | None = None
     needs_confirmation: bool = False
     sends_today: int = 0
+    cap: int = 0
 
     @property
     def allowed(self) -> bool:
         return not self.blockers
 
 
-def precheck(session: Session, pkg: ApplicationPackage) -> SendDecision:
+def precheck(
+    session: Session, pkg: ApplicationPackage, user: User | None = None
+) -> SendDecision:
     """Everything that can refuse a send, gathered in one pass."""
     decision = SendDecision()
 
@@ -66,8 +69,13 @@ def precheck(session: Session, pkg: ApplicationPackage) -> SendDecision:
     email = pkg.validation.primary.normalized
 
     # 2. Have we been here before?
+    user_id = user.id if user else None
     hit = find_duplicate(
-        session, email=email, company=pkg.post.company, role=pkg.post.role_title
+        session,
+        user_id=user_id,
+        email=email,
+        company=pkg.post.company,
+        role=pkg.post.role_title,
     )
     if hit is not None:
         decision.duplicate = hit
@@ -87,16 +95,18 @@ def precheck(session: Session, pkg: ApplicationPackage) -> SendDecision:
 
     # 3. Volume. Personal Gmail tolerates far more than this, but a burst of
     #    near-identical mail is what gets an address flagged.
-    decision.sends_today = sends_in_last_day(session)
-    if decision.sends_today >= settings.max_sends_per_day:
+    cap = user.daily_cap if user else settings.max_sends_per_day
+    decision.cap = cap
+    decision.sends_today = sends_in_last_day(session, user_id)
+    if decision.sends_today >= cap:
         decision.blockers.append(
-            f"Daily cap reached: {decision.sends_today}/{settings.max_sends_per_day} sent in "
-            "the last 24 hours. Raise MAX_SENDS_PER_DAY if you mean to go further."
+            f"Daily cap reached: {decision.sends_today}/{cap} sent in the last 24 hours. "
+            "Raise the cap if you mean to go further."
         )
         return decision
 
     # 4. Context that is not a blocker but changes how a human decides.
-    for other in recent_to_company(session, pkg.post.company):
+    for other in recent_to_company(session, pkg.post.company, user_id=user_id):
         decision.notices.append(
             f"You applied to {other.company} for '{other.role_title}' "
             f"on {other.sent_at:%d %b} (#{other.id})."
@@ -110,7 +120,12 @@ def precheck(session: Session, pkg: ApplicationPackage) -> SendDecision:
     return decision
 
 
-def _upsert(session: Session, pkg: ApplicationPackage, decision: SendDecision) -> Application:
+def _upsert(
+    session: Session,
+    pkg: ApplicationPackage,
+    decision: SendDecision,
+    user: User | None,
+) -> Application:
     """Record the attempt before the send, so a crash mid-flight leaves a trace."""
     assert pkg.draft and pkg.choice and pkg.validation.primary
     email = pkg.validation.primary.normalized
@@ -119,6 +134,7 @@ def _upsert(session: Session, pkg: ApplicationPackage, decision: SendDecision) -
     record = decision.retry_of
     if record is None:
         record = Application(
+            user_id=user.id if user else None,
             dedupe_key=dedupe_key(email, pkg.post.company, pkg.post.role_title),
             recipient_email=email,
         )
@@ -142,7 +158,10 @@ def _upsert(session: Session, pkg: ApplicationPackage, decision: SendDecision) -
 
 
 def _rehearse(
-    session: Session, pkg: ApplicationPackage, provider: MailProvider
+    session: Session,
+    pkg: ApplicationPackage,
+    provider: MailProvider,
+    user: User | None = None,
 ) -> Application:
     """Build and hand the real message to the provider, persisting nothing.
 
@@ -167,6 +186,7 @@ def _rehearse(
     log_event(session, "dry_run", f"rehearsed a send to {email}; nothing persisted")
 
     return Application(
+        user_id=user.id if user else None,
         dedupe_key=dedupe_key(email, pkg.post.company, pkg.post.role_title),
         recipient_email=email,
         company=pkg.post.company,
@@ -189,6 +209,7 @@ def send_application(
     *,
     confirm: Callable[[SendDecision], bool] | None = None,
     dry_run: bool = False,
+    user: User | None = None,
 ) -> Application:
     """Run the gates, then send. Raises SendBlocked if any gate refuses.
 
@@ -200,7 +221,7 @@ def send_application(
     table, or the first real send of the day would be refused as a duplicate of it.
     """
     with db_session() as session:
-        decision = precheck(session, pkg)
+        decision = precheck(session, pkg, user)
 
         if not decision.allowed:
             event = "blocked_duplicate" if decision.duplicate else "blocked_guard"
@@ -212,9 +233,9 @@ def send_application(
             raise SendBlocked("Cancelled — nothing was sent.")
 
         if dry_run:
-            return _rehearse(session, pkg, provider)
+            return _rehearse(session, pkg, provider, user)
 
-        record = _upsert(session, pkg, decision)
+        record = _upsert(session, pkg, decision, user)
         log_event(session, "attempt", f"to {record.recipient_email}", application=record)
         session.commit()
 

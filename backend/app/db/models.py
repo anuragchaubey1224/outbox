@@ -10,6 +10,7 @@ import hashlib
 from datetime import UTC, datetime
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     Float,
     ForeignKey,
@@ -46,10 +47,59 @@ def dedupe_key(email: str, company: str | None, role: str | None) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
+class User(Base):
+    """One person using outbox. The CLI works against a local user created from
+    profile.json; Telegram and the dashboard bind to real ones."""
+
+    __tablename__ = "users"
+    __table_args__ = (
+        UniqueConstraint("email", name="uq_users_email"),
+        UniqueConstraint("telegram_chat_id", name="uq_users_telegram_chat_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    email: Mapped[str] = mapped_column(String(320))
+    full_name: Mapped[str] = mapped_column(String(200))
+
+    # The Profile model, serialised. Same shape as data/profile.json, so the two paths
+    # stay interchangeable and a local profile can be imported as-is.
+    profile_json: Mapped[str] = mapped_column(Text)
+
+    telegram_chat_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+
+    # Mail credentials. The password is Fernet-encrypted; see app/core/crypto.py.
+    mail_address: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    mail_password_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    daily_cap: Mapped[int] = mapped_column(Integer, default=25)
+    auto_send: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+    # Watermark for the reply poller, so it does not re-read the whole mailbox.
+    last_reply_check: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    applications: Mapped[list[Application]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+
+    @property
+    def has_mail(self) -> bool:
+        return bool(self.mail_address and self.mail_password_enc)
+
+    def __repr__(self) -> str:
+        return f"<User {self.id} {self.email}>"
+
+
 class Application(Base):
     __tablename__ = "applications"
     __table_args__ = (
-        UniqueConstraint("dedupe_key", name="uq_applications_dedupe_key"),
+        # Scoped to the user: two people applying to the same company is normal,
+        # the same person applying twice is not.
+        UniqueConstraint("user_id", "dedupe_key", name="uq_applications_user_dedupe"),
         Index("ix_applications_sent_at", "sent_at"),
         Index("ix_applications_recipient", "recipient_email"),
     )
@@ -57,6 +107,9 @@ class Application(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=True
+    )
     dedupe_key: Mapped[str] = mapped_column(String(32))
 
     recipient_email: Mapped[str] = mapped_column(String(320))
@@ -84,6 +137,7 @@ class Application(Base):
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
+    user: Mapped[User | None] = relationship(back_populates="applications")
     events: Mapped[list[SendEvent]] = relationship(
         back_populates="application", cascade="all, delete-orphan", lazy="selectin"
     )

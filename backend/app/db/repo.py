@@ -30,14 +30,21 @@ class DuplicateHit:
 
 
 def find_duplicate(
-    session: Session, *, email: str, company: str | None, role: str | None
+    session: Session,
+    *,
+    user_id: int | None,
+    email: str,
+    company: str | None,
+    role: str | None,
 ) -> DuplicateHit | None:
-    """An earlier application to the same address for the same role, inside the window."""
+    """An earlier application by this user to the same address for the same role."""
     key = dedupe_key(email, company, role)
     cutoff = datetime.now(UTC) - timedelta(days=settings.dedupe_window_days)
 
     existing = session.scalars(
-        select(Application).where(Application.dedupe_key == key)
+        select(Application).where(
+            Application.dedupe_key == key, Application.user_id == user_id
+        )
     ).first()
     if existing is None:
         return None
@@ -49,36 +56,36 @@ def find_duplicate(
     return DuplicateHit(application=existing, days_ago=(datetime.now(UTC) - stamp).days)
 
 
-def sends_in_last_day(session: Session) -> int:
+def sends_in_last_day(session: Session, user_id: int | None = None) -> int:
+    """Sends in the last rolling 24 hours. The cap is per person, not per installation."""
     cutoff = datetime.now(UTC) - timedelta(days=1)
-    return int(
-        session.scalar(
-            select(func.count(Application.id)).where(
-                Application.status == "sent", Application.sent_at >= cutoff
-            )
-        )
-        or 0
+    query = select(func.count(Application.id)).where(
+        Application.status == "sent", Application.sent_at >= cutoff
     )
+    if user_id is not None:
+        query = query.where(Application.user_id == user_id)
+    return int(session.scalar(query) or 0)
 
 
 def recent_to_company(
-    session: Session, company: str | None, *, days: int = 30
+    session: Session, company: str | None, *, user_id: int | None = None, days: int = 30
 ) -> list[Application]:
     """Other applications to the same company — useful context, not a blocker."""
     if not company:
         return []
     cutoff = datetime.now(UTC) - timedelta(days=days)
-    return list(
-        session.scalars(
-            select(Application)
-            .where(
-                func.lower(Application.company) == company.lower().strip(),
-                Application.status == "sent",
-                Application.sent_at >= cutoff,
-            )
-            .order_by(Application.sent_at.desc())
+    query = (
+        select(Application)
+        .where(
+            func.lower(Application.company) == company.lower().strip(),
+            Application.status == "sent",
+            Application.sent_at >= cutoff,
         )
+        .order_by(Application.sent_at.desc())
     )
+    if user_id is not None:
+        query = query.where(Application.user_id == user_id)
+    return list(session.scalars(query))
 
 
 def log_event(
@@ -92,26 +99,30 @@ def log_event(
     return entry
 
 
-def recent_applications(session: Session, limit: int = 20) -> list[Application]:
-    return list(
-        session.scalars(
-            select(Application).order_by(Application.created_at.desc()).limit(limit)
-        )
-    )
+def recent_applications(
+    session: Session, limit: int = 20, user_id: int | None = None
+) -> list[Application]:
+    query = select(Application).order_by(Application.created_at.desc()).limit(limit)
+    if user_id is not None:
+        query = query.where(Application.user_id == user_id)
+    return list(session.scalars(query))
 
 
-def stats(session: Session) -> dict[str, object]:
-    total = int(session.scalar(select(func.count(Application.id))) or 0)
+def stats(session: Session, user_id: int | None = None) -> dict[str, object]:
+    scope = [Application.user_id == user_id] if user_id is not None else []
+    total = int(session.scalar(select(func.count(Application.id)).where(*scope)) or 0)
     by_status = dict(
         session.execute(
-            select(Application.status, func.count(Application.id)).group_by(Application.status)
+            select(Application.status, func.count(Application.id))
+            .where(*scope)
+            .group_by(Application.status)
         ).all()
     )
-    spend = float(session.scalar(select(func.sum(Application.cost_usd))) or 0.0)
+    spend = float(session.scalar(select(func.sum(Application.cost_usd)).where(*scope)) or 0.0)
     return {
         "total": total,
         "by_status": by_status,
-        "sent_last_24h": sends_in_last_day(session),
+        "sent_last_24h": sends_in_last_day(session, user_id),
         "daily_cap": settings.max_sends_per_day,
         "total_cost_usd": spend,
     }

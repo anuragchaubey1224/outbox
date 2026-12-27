@@ -15,8 +15,10 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from app.config import settings
+from app.core import users as user_service
+from app.core.crypto import CryptoNotConfigured, generate_key
 from app.core.profile_store import ProfileError, load_profile
+from app.db.models import User
 from app.db.repo import recent_applications, stats
 from app.db.session import db_session
 from app.mail.provider import MailAuthError, MailError
@@ -26,6 +28,18 @@ from app.pipeline.send import SendBlocked, SendDecision, send_application
 
 app = typer.Typer(add_completion=False, help="Turn a job post into a reviewed application draft.")
 console = Console()
+
+
+
+def _local_user() -> User:
+    """The user the CLI acts as, kept in step with data/profile.json.
+
+    The file stays the source of truth locally; the row exists so the CLI, the bot and
+    the dashboard all count sends and duplicates against the same person.
+    """
+    profile = load_profile()
+    with db_session() as session:
+        return user_service.upsert_from_profile(session, profile)
 
 
 def _render_post(pkg: ApplicationPackage) -> None:
@@ -224,7 +238,7 @@ def _confirm(decision: SendDecision, *, assume_yes: bool, dry_run: bool) -> bool
         console.print()
 
     console.print(
-        f"[dim]sent in the last 24h: {decision.sends_today}/{settings.max_sends_per_day}[/]"
+        f"[dim]sent in the last 24h: {decision.sends_today}/{decision.cap}[/]"
     )
 
     if dry_run:
@@ -297,6 +311,7 @@ def send(
             provider,
             confirm=lambda d: _confirm(d, assume_yes=assume_yes, dry_run=dry_run),
             dry_run=dry_run,
+            user=_local_user(),
         )
     except SendBlocked as exc:
         console.print(Panel(str(exc), title="[bold red]Not sent[/]", border_style="red"))
@@ -353,8 +368,9 @@ def mail_check() -> None:
 @app.command(name="log")
 def show_log(limit: int = typer.Option(20, "--limit", "-l")) -> None:
     """Recent applications, newest first."""
+    user = _local_user()
     with db_session() as session:
-        rows = recent_applications(session, limit)
+        rows = recent_applications(session, limit, user_id=user.id)
         if not rows:
             console.print("[dim]Nothing yet.[/]")
             return
@@ -379,13 +395,81 @@ def show_log(limit: int = typer.Option(20, "--limit", "-l")) -> None:
 @app.command(name="stats")
 def show_stats() -> None:
     """Totals, today's volume against the cap, and what it has cost."""
+    user = _local_user()
     with db_session() as session:
-        data = stats(session)
+        data = stats(session, user_id=user.id)
     console.print(f"applications : {data['total']}")
     for status, count in sorted(data["by_status"].items()):
         console.print(f"  {status:<10} {count}")
     console.print(f"last 24h     : {data['sent_last_24h']}/{data['daily_cap']}")
     console.print(f"model spend  : ${data['total_cost_usd']:.4f}")
+
+
+@app.command()
+def keygen() -> None:
+    """Print a fresh ENCRYPTION_KEY for .env. Mail passwords are encrypted with it."""
+    console.print(generate_key())
+    console.print(
+        "\n[dim]Put this in .env as ENCRYPTION_KEY. Do not commit it, and do not change "
+        "it later — every password already stored was encrypted with this key.[/]"
+    )
+
+
+@app.command()
+def mail_connect(
+    address: str = typer.Option(..., "--address", "-a", help="The mailbox to send from."),
+    app_password: str = typer.Option(
+        ...,
+        "--app-password",
+        "-p",
+        prompt="Gmail app password (16 characters, input hidden)",
+        hide_input=True,
+        help="Created at https://myaccount.google.com/apppasswords",
+    ),
+) -> None:
+    """Store a mail app password for yourself, encrypted at rest."""
+    try:
+        provider = SMTPProvider(username=address, password=app_password.replace(" ", ""))
+        console.print(f"[dim]signing in to {provider.host} as {address}…[/]")
+        provider.check_credentials()
+    except MailAuthError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(1) from exc
+    except MailError as exc:
+        console.print(f"[red]Could not connect:[/] {exc}")
+        raise typer.Exit(1) from exc
+
+    profile = load_profile()
+    try:
+        with db_session() as session:
+            user = user_service.upsert_from_profile(session, profile)
+            user_service.set_mail_credentials(user, address, app_password)
+    except CryptoNotConfigured as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(1) from exc
+
+    console.print(f"[green]✓ Mailbox connected for {profile.email}.[/] Password stored encrypted.")
+
+
+@app.command()
+def reset_db(
+    confirm: bool = typer.Option(False, "--yes", help="Required. This deletes every record."),
+) -> None:
+    """Drop and recreate the local tables.
+
+    The schema still moves between phases and there are no migrations yet, so this is
+    how you catch up after a model change. It destroys your application history.
+    """
+    if not confirm:
+        console.print("[red]Pass --yes. This deletes every application and send event.[/]")
+        raise typer.Exit(2)
+    from app.db.models import Base
+    from app.db.session import get_engine
+
+    engine = get_engine()
+    Base.metadata.drop_all(engine)
+    Base.metadata.create_all(engine)
+    console.print("[green]✓ Database reset.[/]")
 
 
 if __name__ == "__main__":
