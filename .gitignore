@@ -1,0 +1,30 @@
+# Secrets — NEVER commit
+.env
+.env.local
+*.key
+backend/data/profile.json
+backend/data/resumes/*.pdf
+backend/data/secrets/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Node
+node_modules/
+.next/
+out/
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
+
+# Local artifacts
+*.log
+backend/.cache/

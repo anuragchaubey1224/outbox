@@ -1,0 +1,76 @@
+{
+  "full_name": "Your Name",
+  "email": "you@example.com",
+  "phone": "+91 90000 00000",
+  "location": "Bengaluru, India",
+  "headline": "Final-year CS student building AI systems",
+
+  "linkedin_url": "https://linkedin.com/in/yourhandle",
+  "github_url": "https://github.com/yourhandle",
+  "portfolio_url": null,
+
+  "years_experience": 1.5,
+
+  "_comment_skills": "Only list what you can defend in an interview. The drafter is forbidden from claiming anything outside this list, so padding it here is how fabrication gets in.",
+  "skills": [
+    "Python", "PyTorch", "FastAPI", "PostgreSQL", "Docker",
+    "LangChain", "RAG", "Transformers", "Git", "AWS"
+  ],
+
+  "experience": [
+    {
+      "title": "ML Engineering Intern",
+      "org": "Acme Analytics",
+      "start": "2025-05",
+      "end": "2025-08",
+      "highlights": [
+        "Built a RAG pipeline over 40k internal documents, cutting support response time from 6 minutes to 90 seconds",
+        "Shipped a FastAPI inference service handling 200 req/min on a single GPU"
+      ]
+    }
+  ],
+
+  "projects": [
+    {
+      "name": "docu-search",
+      "one_liner": "Semantic search over personal PDFs with local embeddings",
+      "tech": ["Python", "FastAPI", "PostgreSQL", "pgvector"],
+      "impact": "320 GitHub stars, used by ~50 people weekly",
+      "url": "https://github.com/yourhandle/docu-search"
+    },
+    {
+      "name": "tiny-gpt",
+      "one_liner": "A 15M-parameter transformer trained from scratch on Hindi text",
+      "tech": ["PyTorch", "Transformers"],
+      "impact": "Reached 2.1 validation loss on a 90M-token corpus",
+      "url": "https://github.com/yourhandle/tiny-gpt"
+    }
+  ],
+
+  "education": [
+    "B.Tech Computer Science, Your College, 2022–2026, CGPA 8.4"
+  ],
+
+  "_comment_resumes": "One entry per PDF in data/resumes/. 'emphasises' drives resume selection, so use the same words recruiters put in posts.",
+  "resumes": [
+    {
+      "id": "ai-ml",
+      "label": "AI / ML Engineer",
+      "filename": "resume-ai-ml.pdf",
+      "targets": ["ML Engineer", "AI Engineer", "Applied Scientist", "Data Scientist", "LLM Engineer"],
+      "emphasises": ["PyTorch", "Transformers", "RAG", "LangChain", "Python", "LLM"]
+    },
+    {
+      "id": "backend",
+      "label": "Backend Engineer",
+      "filename": "resume-backend.pdf",
+      "targets": ["Backend Engineer", "Software Engineer", "Python Developer", "SDE"],
+      "emphasises": ["Python", "FastAPI", "PostgreSQL", "Docker", "AWS", "REST API"]
+    }
+  ],
+
+  "notice_period": "Immediately available",
+  "expected_ctc": "As per company standards",
+  "open_to_relocate": true,
+  "work_authorization": "Indian citizen, no sponsorship required"
+}
