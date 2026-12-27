@@ -67,6 +67,11 @@ class Settings(BaseSettings):
 
     # --- Infra ----------------------------------------------------------
     telegram_bot_token: str | None = None
+    # Telegram signs every webhook delivery with this. Without it, anyone who learns
+    # the URL can post fake updates to the bot.
+    telegram_webhook_secret: str | None = None
+    # Public HTTPS base for the webhook, e.g. https://outbox.up.railway.app
+    public_base_url: str | None = None
 
 
 settings = Settings()

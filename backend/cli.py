@@ -15,6 +15,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
+from app.config import settings
 from app.core import users as user_service
 from app.core.crypto import CryptoNotConfigured, generate_key
 from app.core.profile_store import ProfileError, load_profile
@@ -26,6 +27,7 @@ from app.mail.smtp_provider import DryRunProvider, SMTPProvider
 from app.pipeline.replies import poll_user
 from app.pipeline.run import ApplicationPackage, run_pipeline
 from app.pipeline.send import SendBlocked, SendDecision, send_application
+from app.telegram.client import TelegramClient, TelegramError
 
 app = typer.Typer(add_completion=False, help="Turn a job post into a reviewed application draft.")
 console = Console()
@@ -569,6 +571,100 @@ def show_replies(
                 r.summary or "—", "yes" if r.action_required and not r.handled else "",
             )
         console.print(table)
+
+
+@app.command()
+def telegram_link(
+    chat_id: str = typer.Option(..., "--chat-id", help="The id the bot replied with."),
+    email: str = typer.Option(
+        None, "--email", help="Which account to link. Defaults to the local profile."
+    ),
+) -> None:
+    """Bind a Telegram chat to an account.
+
+    Done by hand on purpose: the bot sends mail as whoever it is linked to, so letting
+    anyone link themselves would hand them someone else's mailbox.
+    """
+    with db_session() as session:
+        if email:
+            user = user_service.get_by_email(session, email)
+            if user is None:
+                console.print(f"[red]No account for {email}.[/]")
+                raise typer.Exit(1)
+        else:
+            user = user_service.upsert_from_profile(session, load_profile())
+
+        clash = user_service.get_by_telegram(session, chat_id)
+        if clash is not None and clash.id != user.id:
+            console.print(f"[red]Chat {chat_id} is already linked to {clash.email}.[/]")
+            raise typer.Exit(1)
+
+        user.telegram_chat_id = str(chat_id)
+        console.print(f"[green]✓ Chat {chat_id} is now {user.email}.[/]")
+
+
+@app.command()
+def telegram_setup(
+    url: str = typer.Option(
+        None, "--url", help="Public HTTPS base, e.g. https://outbox.up.railway.app"
+    ),
+) -> None:
+    """Point Telegram at this server's webhook."""
+    base = (url or settings.public_base_url or "").rstrip("/")
+    if not base:
+        console.print("[red]Pass --url, or set PUBLIC_BASE_URL in .env.[/]")
+        raise typer.Exit(2)
+    if not base.startswith("https://"):
+        console.print(
+            "[red]Telegram only delivers to HTTPS. Use a tunnel or a deployed URL.[/]"
+        )
+        raise typer.Exit(2)
+    if not settings.telegram_webhook_secret:
+        console.print(
+            "[red]TELEGRAM_WEBHOOK_SECRET is not set.[/] Without it the server refuses "
+            "every delivery. Generate one:\n"
+            "  python -c \"import secrets; print(secrets.token_urlsafe(32))\""
+        )
+        raise typer.Exit(2)
+
+    try:
+        bot = TelegramClient()
+        me = bot.get_me()
+        bot.set_webhook(
+            f"{base}/telegram/webhook", secret_token=settings.telegram_webhook_secret
+        )
+    except TelegramError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(1) from exc
+
+    console.print(f"[green]✓ @{me.get('username')} will deliver to {base}/telegram/webhook[/]")
+
+
+@app.command()
+def telegram_info() -> None:
+    """What Telegram currently thinks about this bot and its webhook."""
+    try:
+        bot = TelegramClient()
+        me = bot.get_me()
+        info = bot.webhook_info()
+    except TelegramError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(1) from exc
+
+    console.print(f"bot            : @{me.get('username')} ({me.get('first_name')})")
+    console.print(f"webhook        : {info.get('url') or '(none)'}")
+    console.print(f"pending        : {info.get('pending_update_count', 0)}")
+    console.print(f"secret set     : {bool(info.get('has_custom_certificate') is not None)}")
+    if info.get("last_error_message"):
+        console.print(f"[yellow]last error     : {info['last_error_message']}[/]")
+
+    with db_session() as session:
+        linked = [u for u in user_service.all_active(session) if u.telegram_chat_id]
+    if linked:
+        for u in linked:
+            console.print(f"linked         : {u.telegram_chat_id} -> {u.email}")
+    else:
+        console.print("[yellow]linked         : nobody yet — send /start to the bot[/]")
 
 
 if __name__ == "__main__":

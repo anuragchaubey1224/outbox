@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.core.profile_store import resume_path
 from app.db.models import Application, User, dedupe_key, utcnow
 from app.db.repo import (
     DuplicateHit,
@@ -26,6 +27,7 @@ from app.db.session import db_session
 from app.mail.mime import attachment_filename, build_message
 from app.mail.provider import MailError, MailProvider, SendResult
 from app.pipeline.run import ApplicationPackage
+from app.schemas.profile import Profile
 
 log = logging.getLogger(__name__)
 
@@ -269,3 +271,85 @@ def send_application(
 
         log.info("sent application #%s to %s", record.id, record.recipient_email)
         return record
+
+
+def store_draft(
+    session: Session, pkg: ApplicationPackage, user: User | None = None
+) -> tuple[Application, SendDecision]:
+    """Run the gates and save the draft without sending.
+
+    The bot has to survive a round trip to Telegram and back before anyone presses Send,
+    so the draft lives in the database rather than in memory. The row doubles as the
+    duplicate marker, which is why the gates run now and not only at send time.
+    """
+    decision = precheck(session, pkg, user)
+    if not decision.allowed:
+        event = "blocked_duplicate" if decision.duplicate else "blocked_guard"
+        log_event(session, event, "; ".join(decision.blockers))
+        raise SendBlocked("\n".join(decision.blockers))
+
+    record = _upsert(session, pkg, decision, user)
+    record.status = "drafted"
+    log_event(session, "drafted", f"for {record.recipient_email}", application=record)
+    session.flush()
+    return record, decision
+
+
+def send_stored_draft(
+    session: Session,
+    record: Application,
+    provider: MailProvider,
+    profile: Profile,
+) -> Application:
+    """Send a draft that was stored earlier.
+
+    The duplicate check is already settled — this row *is* the application — so only the
+    volume cap is re-checked, because time has passed since the draft was written.
+    """
+    if record.status == "sent":
+        raise SendBlocked(f"Application #{record.id} was already sent.")
+    if record.status not in {"drafted", "failed"}:
+        raise SendBlocked(f"Application #{record.id} is '{record.status}', not a draft.")
+
+    cap = record.user.daily_cap if record.user else settings.max_sends_per_day
+    today = sends_in_last_day(session, record.user_id)
+    if today >= cap:
+        log_event(session, "blocked_cap", f"{today}/{cap}", application=record)
+        raise SendBlocked(
+            f"Daily cap reached: {today}/{cap} sent in the last 24 hours. Not sent."
+        )
+
+    attachment = resume_path(profile, record.resume_id)
+
+    record.status = "sending"
+    log_event(session, "attempt", f"to {record.recipient_email}", application=record)
+    session.flush()
+
+    message = build_message(
+        profile=profile,
+        to_email=record.recipient_email,
+        to_name=None,
+        subject=record.subject,
+        body=record.body,
+        attachment=attachment,
+        attachment_as=record.attachment_name
+        or attachment_filename(profile, record.role_title),
+        from_address=provider.address,
+    )
+    record.our_message_id = message["Message-ID"]
+
+    try:
+        result = provider.send(message)
+    except MailError as exc:
+        record.status = "failed"
+        record.error = str(exc)
+        log_event(session, "failed", str(exc), application=record)
+        session.flush()
+        raise
+
+    record.status = "sent"
+    record.sent_at = utcnow()
+    record.provider_message_id = result.provider_message_id
+    log_event(session, "sent", result.detail, application=record)
+    session.flush()
+    return record

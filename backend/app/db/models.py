@@ -207,6 +207,22 @@ class Reply(Base):
         return f"<Reply {self.id} {self.kind} from {self.from_email}>"
 
 
+class ProcessedUpdate(Base):
+    """Telegram update ids we have already handled.
+
+    Telegram redelivers an update when our response is slow or a deploy restarts mid-
+    request. Without this, a redelivery would draft — or send — the same application
+    a second time.
+    """
+
+    __tablename__ = "processed_updates"
+    __table_args__ = (UniqueConstraint("update_id", name="uq_processed_updates_update_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    update_id: Mapped[int] = mapped_column(Integer)
+
+
 class SendEvent(Base):
     """Append-only audit trail. Every decision that touched the outside world lands here."""
 
