@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Blocks commits that would publish a secret from this public repo.
+# Enable once per clone:  git config core.hooksPath .githooks
+set -uo pipefail
+
+staged=$(git diff --cached --name-only --diff-filter=ACM)
+[ -z "$staged" ] && exit 0
+
+fail=0
+
+# --- 1. Files that must never be committed, whatever .gitignore says -----------
+while IFS= read -r f; do
+  [ -z "$f" ] && continue
+  case "$f" in
+    *.example|*.example.json|*.example.md) continue ;;   # templates are fine
+  esac
+  case "$f" in
+    .env|*.env|.env.*|*.key|*.pem|*.p12|*credentials*.json|*secrets*)
+      echo "BLOCKED  $f  — credential file"; fail=1 ;;
+    */data/profile.json|backend/data/profile.json)
+      echo "BLOCKED  $f  — your personal profile"; fail=1 ;;
+    */resumes/*.pdf|*/resumes/*.docx)
+      echo "BLOCKED  $f  — your resume"; fail=1 ;;
+  esac
+done <<< "$staged"
+
+# --- 2. Secret-shaped content inside the staged diff ---------------------------
+diff=$(git diff --cached -U0)
+
+check() {
+  if printf '%s' "$diff" | grep -qEi "$1"; then
+    echo "BLOCKED  staged diff contains $2:"
+    printf '%s' "$diff" | grep -nEi "$1" | head -3 | sed 's/^/         /'
+    fail=1
+  fi
+}
+
+check 'sk-ant-[A-Za-z0-9_-]{10,}'                                   'an Anthropic API key'
+check 'AKIA[0-9A-Z]{16}'                                            'an AWS access key id'
+check 'gh[pousr]_[A-Za-z0-9]{20,}'                                  'a GitHub token'
+check '(MAIL_APP_PASSWORD|SMTP_PASSWORD|APP_PASSWORD)[[:space:]]*[=:][[:space:]]*.?[a-z]{16}' \
+      'a Gmail app password'
+check 'ENCRYPTION_KEY[[:space:]]*[=:][[:space:]]*.?[A-Za-z0-9_=-]{25,}'  'a Fernet encryption key'
+check 'TELEGRAM_BOT_TOKEN[[:space:]]*[=:][[:space:]]*.?[0-9]{6,}:[A-Za-z0-9_-]{10,}' \
+      'a Telegram bot token'
+
+if [ "$fail" -ne 0 ]; then
+  cat <<'MSG'
+
+  ─────────────────────────────────────────────────────────────
+  This repository is PUBLIC. A credential pushed here is scraped
+  by bots within minutes — rotating it afterwards is not enough.
+
+  Unstage the file or remove the value, then commit again.
+  Genuinely a false positive?   git commit --no-verify
+  ─────────────────────────────────────────────────────────────
+MSG
+  exit 1
+fi
+exit 0

@@ -1,4 +1,4 @@
-# apply-agent
+# outbox
 
 Give it a screenshot of a LinkedIn hiring post. It reads the post, picks the right resume,
 writes the email, fact-checks itself, and (from Phase 2) sends it from your own Gmail and
@@ -41,6 +41,8 @@ Three failure modes are designed against explicitly:
 ## Setup
 
 ```bash
+git config core.hooksPath .githooks   # enables the secret guard — do this first
+
 cd backend
 uv venv && uv pip install -e .
 
@@ -111,6 +113,12 @@ frontend/                  Next.js dashboard (Phase 5)
 
 ## Security notes
 
+This repository is public, so the guards are not optional.
+
+- **Run `git config core.hooksPath .githooks` in every clone.** Git does not share hooks
+  automatically, so a fresh clone has no protection until you run it. The hook blocks any
+  commit carrying a `.env`, your `profile.json`, a resume PDF, or anything shaped like an
+  Anthropic key, Gmail app password, Fernet key, GitHub token or AWS key.
 - `.env`, `data/profile.json` and `data/resumes/*.pdf` are gitignored. Keep it that way.
 - Mail app passwords are stored encrypted (Fernet, `ENCRYPTION_KEY`) once Phase 2 lands —
   never in plaintext, never in the repo.

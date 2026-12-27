@@ -1,5 +1,5 @@
 [project]
-name = "apply-agent"
+name = "outbox"
 version = "0.1.0"
 description = "Turn a LinkedIn job post (screenshot or text) into a sent, tracked job application."
 requires-python = ">=3.12"
