@@ -1,0 +1,46 @@
+# Local or single-box deployment.
+#   cp .env.example .env   then fill it in
+#   docker compose up --build
+services:
+  backend:
+    build: ./backend
+    env_file: .env
+    environment:
+      # Inside compose the dashboard is a different origin, so it has to be allowed.
+      CORS_ORIGINS: http://localhost:3000
+    ports:
+      - "8000:8000"
+    volumes:
+      # Holds profile.json, the resume PDFs and the SQLite database. Without this,
+      # every redeploy starts from nothing.
+      - outbox-data:/app/data
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_BASE: http://localhost:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+  # Uncomment for Postgres instead of SQLite, and set
+  #   DATABASE_URL=postgresql+psycopg://outbox:outbox@db:5432/outbox
+  # in .env. The models are the same either way.
+  #
+  # db:
+  #   image: postgres:17-alpine
+  #   environment:
+  #     POSTGRES_USER: outbox
+  #     POSTGRES_PASSWORD: outbox
+  #     POSTGRES_DB: outbox
+  #   volumes:
+  #     - outbox-db:/var/lib/postgresql/data
+  #   restart: unless-stopped
+
+volumes:
+  outbox-data:
+  # outbox-db:

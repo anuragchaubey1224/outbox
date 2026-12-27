@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.ruff_cache/
+.pytest_cache/
+data/outbox.db
+data/outbox.db-wal
+data/outbox.db-shm
+data/profile.json
+data/resumes/*.pdf
+evals/
+.env

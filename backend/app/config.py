@@ -59,6 +59,10 @@ class Settings(BaseSettings):
     # Refuse to apply to the same company+role twice within this window.
     dedupe_window_days: int = 90
 
+    # --- Background work -----------------------------------------------
+    # 0 disables the in-process reply poller; use an external scheduler then.
+    reply_poll_minutes: int = 15
+
     # --- API ----------------------------------------------------------
     # Shared secret for the dashboard API. No default: an unset key makes the
     # API refuse everything, which is the right failure for a deployed service.

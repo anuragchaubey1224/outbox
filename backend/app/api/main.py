@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -12,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes import account, applications, telegram
 from app.config import settings
 from app.db.session import get_engine
+from app.worker import reply_loop
 
 log = logging.getLogger(__name__)
 
@@ -25,7 +27,21 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             "API_KEY is unset — every dashboard request will be refused. "
             "Set it before this is reachable from anywhere but localhost."
         )
-    yield
+
+    if settings.reply_poll_minutes > 0:
+        stop = asyncio.Event()
+        task = asyncio.create_task(reply_loop(stop))
+        try:
+            yield
+        finally:
+            stop.set()
+            task.cancel()
+            # Give the loop a moment to unwind so a shutdown does not log a cancelled
+            # task as an unhandled error.
+            await asyncio.gather(task, return_exceptions=True)
+    else:
+        log.info("reply poller disabled (REPLY_POLL_MINUTES=0)")
+        yield
 
 
 def create_app() -> FastAPI:

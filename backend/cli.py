@@ -681,5 +681,33 @@ def telegram_info() -> None:
         console.print("[yellow]linked         : nobody yet — send /start to the bot[/]")
 
 
+@app.command()
+def poll_once() -> None:
+    """Run one reply check and notification pass — what the background worker does."""
+    from app.worker import run_once
+
+    result = run_once()
+    if not result.get("users"):
+        console.print("[dim]No account has a mailbox connected.[/]")
+        return
+    console.print(
+        f"users={result['users']} checked={result.get('checked', 0)} "
+        f"matched={result.get('matched', 0)} new={result.get('new', 0)} "
+        f"notified={result.get('notified', 0)}"
+    )
+
+
+@app.command()
+def serve(
+    host: str = typer.Option("127.0.0.1", "--host"),
+    port: int = typer.Option(8000, "--port"),
+    reload: bool = typer.Option(False, "--reload"),
+) -> None:
+    """Start the API, the Telegram webhook and the reply poller."""
+    import uvicorn
+
+    uvicorn.run("app.api.main:app", host=host, port=port, reload=reload)
+
+
 if __name__ == "__main__":
     app()
