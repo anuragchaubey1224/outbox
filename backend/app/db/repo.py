@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.db.models import Application, SendEvent, dedupe_key
+from app.db.models import Application, Reply, SendEvent, dedupe_key
 
 
 def _aware(value: datetime | None) -> datetime | None:
@@ -126,3 +126,22 @@ def stats(session: Session, user_id: int | None = None) -> dict[str, object]:
         "daily_cap": settings.max_sends_per_day,
         "total_cost_usd": spend,
     }
+
+
+def recent_replies(
+    session: Session, limit: int = 20, user_id: int | None = None, unhandled_only: bool = False
+) -> list[Reply]:
+    query = select(Reply).order_by(Reply.received_at.desc().nullslast()).limit(limit)
+    if user_id is not None:
+        query = query.where(Reply.user_id == user_id)
+    if unhandled_only:
+        query = query.where(Reply.handled.is_(False))
+    return list(session.scalars(query))
+
+
+def unnotified_replies(session: Session, user_id: int | None = None) -> list[Reply]:
+    """Replies recorded but not yet pushed to the user. Drives the Telegram notifier."""
+    query = select(Reply).where(Reply.notified_at.is_(None)).order_by(Reply.received_at)
+    if user_id is not None:
+        query = query.where(Reply.user_id == user_id)
+    return list(session.scalars(query))

@@ -19,10 +19,11 @@ from app.core import users as user_service
 from app.core.crypto import CryptoNotConfigured, generate_key
 from app.core.profile_store import ProfileError, load_profile
 from app.db.models import User
-from app.db.repo import recent_applications, stats
+from app.db.repo import recent_applications, recent_replies, stats
 from app.db.session import db_session
 from app.mail.provider import MailAuthError, MailError
 from app.mail.smtp_provider import DryRunProvider, SMTPProvider
+from app.pipeline.replies import poll_user
 from app.pipeline.run import ApplicationPackage, run_pipeline
 from app.pipeline.send import SendBlocked, SendDecision, send_application
 
@@ -36,8 +37,15 @@ def _local_user() -> User:
 
     The file stays the source of truth locally; the row exists so the CLI, the bot and
     the dashboard all count sends and duplicates against the same person.
+
+    Every command needs this, so the missing-profile case is handled once here — as a
+    clean message and exit rather than a traceback.
     """
-    profile = load_profile()
+    try:
+        profile = load_profile()
+    except ProfileError as exc:
+        console.print(f"[red]Profile problem:[/] {exc}")
+        raise typer.Exit(1) from exc
     with db_session() as session:
         return user_service.upsert_from_profile(session, profile)
 
@@ -470,6 +478,97 @@ def reset_db(
     Base.metadata.drop_all(engine)
     Base.metadata.create_all(engine)
     console.print("[green]✓ Database reset.[/]")
+
+
+_KIND_STYLE = {
+    "interview_invite": "bold green",
+    "assignment": "bold cyan",
+    "interested_needs_info": "yellow",
+    "rejection": "red",
+    "auto_acknowledgement": "dim",
+    "out_of_office": "dim",
+    "not_about_application": "dim",
+    "unclear": "white",
+}
+
+
+@app.command()
+def check_replies(
+    no_analysis: bool = typer.Option(
+        False, "--no-analysis", help="Record replies without asking the model what they mean."
+    ),
+) -> None:
+    """Read the mailbox for replies to applications you have sent."""
+    user = _local_user()
+    if not user.has_mail:
+        console.print(
+            "[red]No mailbox connected.[/] Run: "
+            "[bold]uv run python cli.py mail-connect --address you@gmail.com[/]"
+        )
+        raise typer.Exit(1)
+
+    with console.status("[dim]reading the mailbox…[/]"), db_session() as session:
+        fresh = user_service.require(session, user.id)
+        result = poll_user(session, fresh, analyse=not no_analysis)
+        found = [
+            (r.kind, r.urgency, r.summary, r.from_email, r.matched_by, r.suggested_reply)
+            for r in result.new_replies
+        ]
+
+    console.print(
+        f"[dim]{result.checked} message(s) in the window, {result.matched} matched an "
+        f"application, {result.skipped_duplicates} already seen[/]"
+    )
+    for err in result.errors:
+        console.print(f"[yellow]! {err}[/]")
+
+    if not found:
+        console.print("[dim]Nothing new.[/]")
+    for kind, urgency, summary, sender, matched_by, suggested in found:
+        style = _KIND_STYLE.get(kind, "white")
+        weak = (
+            "  [dim](matched by sender address, not threading)[/]"
+            if matched_by == "sender"
+            else ""
+        )
+        console.print(f"\n[{style}]{kind}[/] [dim]· {urgency} · {sender}[/]{weak}")
+        console.print(f"  {summary}")
+        if suggested:
+            console.print(
+                Panel(suggested, title="[bold]Suggested reply[/]", border_style="blue")
+            )
+
+    if result.spend.calls:
+        console.print(f"\n[dim]cost: {result.spend.summary()}[/]")
+
+
+@app.command(name="replies")
+def show_replies(
+    limit: int = typer.Option(20, "--limit", "-l"),
+    pending: bool = typer.Option(False, "--pending", help="Only ones you have not handled."),
+) -> None:
+    """Replies already recorded, newest first."""
+    user = _local_user()
+    with db_session() as session:
+        rows = recent_replies(session, limit, user_id=user.id, unhandled_only=pending)
+        if not rows:
+            console.print("[dim]Nothing yet. Run check-replies first.[/]")
+            return
+        table = Table(box=None, padding=(0, 2, 0, 0))
+        table.add_column("#", justify="right")
+        table.add_column("when")
+        table.add_column("kind")
+        table.add_column("from")
+        table.add_column("summary", max_width=52)
+        table.add_column("todo")
+        for r in rows:
+            when = r.received_at.strftime("%d %b %H:%M") if r.received_at else "—"
+            style = _KIND_STYLE.get(r.kind, "white")
+            table.add_row(
+                str(r.id), when, f"[{style}]{r.kind}[/]", r.from_email,
+                r.summary or "—", "yes" if r.action_required and not r.handled else "",
+            )
+        console.print(table)
 
 
 if __name__ == "__main__":

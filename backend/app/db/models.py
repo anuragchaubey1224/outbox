@@ -138,6 +138,9 @@ class Application(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     user: Mapped[User | None] = relationship(back_populates="applications")
+    replies: Mapped[list[Reply]] = relationship(
+        back_populates="application", cascade="all, delete-orphan", lazy="selectin"
+    )
     events: Mapped[list[SendEvent]] = relationship(
         back_populates="application", cascade="all, delete-orphan", lazy="selectin"
     )
@@ -147,6 +150,61 @@ class Application(Base):
             f"<Application {self.id} {self.status} "
             f"{self.company or '?'}/{self.role_title or '?'} -> {self.recipient_email}>"
         )
+
+
+class Reply(Base):
+    """An inbound message matched to an application.
+
+    message_id is unique: the poller re-reads overlapping windows on purpose, so the
+    database is what stops one reply being processed — and notified — twice.
+    """
+
+    __tablename__ = "replies"
+    __table_args__ = (
+        UniqueConstraint("message_id", name="uq_replies_message_id"),
+        Index("ix_replies_received_at", "received_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    application_id: Mapped[int] = mapped_column(
+        ForeignKey("applications.id", ondelete="CASCADE")
+    )
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=True
+    )
+
+    message_id: Mapped[str] = mapped_column(String(300))
+    from_email: Mapped[str] = mapped_column(String(320))
+    from_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    subject: Mapped[str] = mapped_column(Text)
+    body: Mapped[str] = mapped_column(Text)
+    received_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    # How the message was tied to the application: "threaded" (In-Reply-To matched) or
+    # "sender" (fell back to the recipient address). Worth keeping — a sender match is
+    # weaker evidence and the UI says so.
+    matched_by: Mapped[str] = mapped_column(String(16), default="threaded")
+
+    kind: Mapped[str] = mapped_column(String(32), default="unclear")
+    summary: Mapped[str] = mapped_column(Text, default="")
+    urgency: Mapped[str] = mapped_column(String(10), default="low")
+    action_required: Mapped[bool] = mapped_column(Boolean, default=False)
+    analysis_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    suggested_reply: Mapped[str] = mapped_column(Text, default="")
+
+    notified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    handled: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    application: Mapped[Application] = relationship(back_populates="replies")
+
+    def __repr__(self) -> str:
+        return f"<Reply {self.id} {self.kind} from {self.from_email}>"
 
 
 class SendEvent(Base):
