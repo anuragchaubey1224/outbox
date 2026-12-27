@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import telegram
+from app.api.routes import account, applications, telegram
 from app.config import settings
 from app.db.session import get_engine
 
@@ -46,6 +46,8 @@ def create_app() -> FastAPI:
     )
 
     app.include_router(telegram.router)
+    app.include_router(account.router)
+    app.include_router(applications.router)
 
     @app.get("/health")
     def health() -> dict[str, object]:
