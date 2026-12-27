@@ -38,5 +38,6 @@ build-backend = "hatchling.build"
 packages = ["app"]
 
 [tool.ruff.lint.per-file-ignores]
-# typer's whole API is function calls in parameter defaults.
+# typer and FastAPI both express their APIs as calls in parameter defaults.
 "cli.py" = ["B008"]
+"app/api/*" = ["B008"]

@@ -59,7 +59,13 @@ class Settings(BaseSettings):
     # Refuse to apply to the same company+role twice within this window.
     dedupe_window_days: int = 90
 
-    # --- Infra (Phase 4+) ---------------------------------------------
+    # --- API ----------------------------------------------------------
+    # Shared secret for the dashboard API. No default: an unset key makes the
+    # API refuse everything, which is the right failure for a deployed service.
+    api_key: str | None = None
+    cors_origins: str = "http://localhost:3000"
+
+    # --- Infra ----------------------------------------------------------
     telegram_bot_token: str | None = None
 
 
