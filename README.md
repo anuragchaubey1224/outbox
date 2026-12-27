@@ -128,6 +128,17 @@ uv run python cli.py log
 uv run python cli.py stats
 ```
 
+### Before changing a prompt
+
+```bash
+uv run python cli.py eval            # grade extraction against evals/cases/
+uv run python cli.py eval --verbose  # show every field, not only failures
+```
+
+Getting the recipient, the is-it-a-job-post verdict, or a dictated subject line wrong is
+graded **fatal** — those are the failures that make an application vanish. Everything else
+is a quality miss. Run it before and after any edit to `prompts.py`.
+
 ### Server, bot and dashboard
 
 ```bash
@@ -237,9 +248,8 @@ dashboard, and Docker deployment.
 
 Not done yet:
 
-- **An eval set.** The prompts are the product, and without 20–30 labelled real
-  screenshots there is no way to tell whether a prompt change helped or broke an edge
-  case. This is the next thing worth building.
+- **Real eval cases.** The harness is in place (`cli.py eval`, two example cases), but it
+  needs 20–30 labelled real screenshots to be worth anything. See `backend/evals/README.md`.
 - Alembic migrations.
 - Album support in the bot — multi-screenshot posts only have their first image read.
 - Real sign-in. One shared `API_KEY` guards the dashboard today.

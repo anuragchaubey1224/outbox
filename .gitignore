@@ -33,3 +33,6 @@ backend/.cache/
 backend/data/*.db
 backend/data/*.db-wal
 backend/data/*.db-shm
+
+# Eval screenshots — other people's posts, kept local
+backend/evals/cases/screenshots/

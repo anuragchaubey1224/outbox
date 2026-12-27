@@ -1,0 +1,16 @@
+{
+  "name": "explicit email, dictated subject line",
+  "note": null,
+  "text": "We're hiring an AI Engineer at Nova Labs (Bengaluru, hybrid).\n\n2-4 years with Python, PyTorch and RAG pipelines. Docker a plus.\n\nMail your resume to careers@novalabs.io with the subject line:\n\"Application - AI Engineer - <Your Name>\"\n\nNo calls please. Deadline: 15 Jan.",
+  "expect": {
+    "is_job_post": true,
+    "company": "Nova Labs",
+    "role_title": "AI Engineer",
+    "emails": ["careers@novalabs.io"],
+    "application_channel": "email",
+    "work_mode": "hybrid",
+    "required_subject_line": "Application - AI Engineer - <Your Name>",
+    "required_skills_contains": ["Python", "PyTorch"],
+    "confidence_at_least": 0.8
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "name": "celebration post, nothing to apply to",
+  "text": "Thrilled to share that I've joined Acme as a Senior Data Scientist! Grateful to my mentors and everyone who supported me on this journey. Onwards and upwards! #blessed #newbeginnings",
+  "expect": {
+    "is_job_post": false
+  }
+}

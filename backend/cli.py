@@ -709,5 +709,68 @@ def serve(
     uvicorn.run("app.api.main:app", host=host, port=port, reload=reload)
 
 
+@app.command(name="eval")
+def run_eval(
+    only: str = typer.Option(None, "--only", help="Run cases whose name contains this."),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Show passing fields too."),
+) -> None:
+    """Grade extraction against the labelled cases in evals/cases/.
+
+    Run this before and after any change to prompts.py. A prompt edit that improves one
+    post can quietly break another, and nothing else in the project would notice.
+    """
+    from app.evals.harness import load_cases, run_all
+
+    cases = load_cases()
+    if only:
+        cases = [c for c in cases if only.lower() in c.name.lower()]
+    if not cases:
+        console.print(
+            "[yellow]No cases.[/] Add labelled posts to backend/evals/cases/ — "
+            "see evals/README.md."
+        )
+        raise typer.Exit(1)
+
+    console.print(f"[dim]running {len(cases)} case(s)…[/]\n")
+    results, spend = run_all(cases)
+
+    passed = fatal = 0
+    for result in results:
+        if result.error:
+            console.print(f"[red]ERROR[/]  {result.name}")
+            console.print(f"       {result.error}")
+            fatal += 1
+            continue
+
+        failures = [f for f in result.fields if not f.passed]
+        if result.passed:
+            passed += 1
+            console.print(f"[green]pass [/]  {result.name}  [dim]{result.seconds:.1f}s[/]")
+        elif result.fatal_failures:
+            fatal += 1
+            console.print(f"[bold red]FATAL[/]  {result.name}  [dim]{result.seconds:.1f}s[/]")
+        else:
+            console.print(f"[yellow]miss [/]  {result.name}  [dim]{result.seconds:.1f}s[/]")
+
+        for f in result.fields if verbose else failures:
+            colour = "green" if f.passed else ("bold red" if f.fatal else "yellow")
+            console.print(f"[{colour}]{f.line()}[/]")
+
+    total = len(results)
+    console.print(
+        f"\n[bold]{passed}/{total} clean[/]"
+        + (f"  ·  [bold red]{fatal} with fatal failures[/]" if fatal else "")
+    )
+    if fatal:
+        console.print(
+            "[dim]Fatal means the recipient, the job-post verdict, or a dictated subject "
+            "line was wrong — the application would vanish or be filtered out.[/]"
+        )
+    console.print(f"[dim]cost: {spend.summary()}[/]")
+
+    if fatal:
+        raise typer.Exit(1)
+
+
 if __name__ == "__main__":
     app()
