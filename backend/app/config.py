@@ -51,8 +51,15 @@ class Settings(BaseSettings):
     mail_app_password: str | None = None
     encryption_key: str | None = None
 
+    # --- Storage ------------------------------------------------------
+    # SQLite by default: no server to run. The SQLAlchemy models are
+    # Postgres-compatible, so Phase 6 only changes this URL.
+    database_url: str = f"sqlite:///{DATA_DIR / 'outbox.db'}"
+
+    # Refuse to apply to the same company+role twice within this window.
+    dedupe_window_days: int = 90
+
     # --- Infra (Phase 4+) ---------------------------------------------
-    database_url: str | None = None
     telegram_bot_token: str | None = None
 
 

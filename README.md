@@ -4,7 +4,7 @@ Give it a screenshot of a LinkedIn hiring post. It reads the post, picks the rig
 writes the email, fact-checks itself, and (from Phase 2) sends it from your own Gmail and
 tracks the reply.
 
-**Status: Phase 1 — the pipeline works end to end, but nothing is sent yet.**
+**Status: Phase 2 — drafts, guards and sending work. Reply tracking is next.**
 
 ---
 
@@ -25,7 +25,7 @@ screenshot/text
  4. draft     subject + body + claim list  (Claude)
  5. guard     fact-check every claim       (Python checks + Claude verifier)
  6. approve   a human presses send         (you)
- 7. send      SMTP + PDF attachment        (Phase 2)
+ 7. send      SMTP + PDF attachment        (Python — no model)
 ```
 
 Three failure modes are designed against explicitly:
@@ -35,6 +35,8 @@ Three failure modes are designed against explicitly:
 | OCR misreads the address (`rn`→`m`, `l`→`1`) and the application silently vanishes | `validate.py` checks syntax, resolves the domain, and when it fails, tries addresses one confusion-pair away. `careers@gmai1.com` is blocked with `gmail.com` suggested. |
 | The model invents a skill or a number | The drafter must enumerate every claim it makes in `claims_made`. A separate verifier call rules each claim `supported` / `partial` / `unsupported` against `profile.json`. Any `unsupported` claim blocks the send. |
 | A dictated subject line is missed and the application is auto-filtered | `required_subject_line` is extracted verbatim; `guard.py` blocks the send if the draft's subject does not contain its required tokens. |
+| The same post is reshared, you apply twice, and it reads as spam | Every send is keyed on `sha256(recipient + company + role)` with a unique constraint. A second attempt inside `DEDUPE_WINDOW_DAYS` is refused and names the earlier application. |
+| A bad day turns into a burst of near-identical mail | `MAX_SENDS_PER_DAY` is counted from actual sends in the last 24 hours and refuses past the cap. |
 
 ---
 
@@ -63,6 +65,8 @@ uv run python cli.py profile-check
 
 ## Use
 
+### Draft only — sends nothing
+
 ```bash
 uv run python cli.py try-post screenshot.png
 uv run python cli.py try-post part1.png part2.png --note "the backend role, not the ML one"
@@ -70,8 +74,32 @@ uv run python cli.py try-post --text "We're hiring... mail resume to hr@acme.com
 uv run python cli.py try-post screenshot.png --say "mention I can start immediately"
 ```
 
-Nothing is sent. You get the extraction, the recipient verdict, the resume choice, the draft,
-and the fact-check — then decide.
+You get the extraction, the recipient verdict, the resume choice, the draft and the
+fact-check — then decide.
+
+### Send
+
+Set `MAIL_ADDRESS` and `MAIL_APP_PASSWORD` in `.env` first. For Gmail that means turning on
+2-Step Verification and creating a 16-character app password at
+[myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords) — your normal
+Google password will not work over SMTP.
+
+```bash
+uv run python cli.py mail-check                    # sign in, send nothing
+uv run python cli.py send screenshot.png --dry-run # build the real message, send nothing
+uv run python cli.py send screenshot.png           # asks before it sends
+uv run python cli.py send screenshot.png --yes     # skip the prompt, once you trust it
+```
+
+`--dry-run` runs every gate and builds the real MIME message, but writes no row — a
+rehearsal does not consume the daily cap or register as a duplicate of the real send.
+
+### History
+
+```bash
+uv run python cli.py log      # recent applications
+uv run python cli.py stats    # volume against the cap, and what it has cost
+```
 
 ## Cost
 
@@ -94,7 +122,15 @@ backend/
     pipeline/
       prompts.py           system prompts (cached prefix — keep byte-stable)
       extract.py  validate.py  match.py  draft.py  guard.py  run.py
+      send.py              the guard chain and the only code that sends
+    mail/
+      provider.py          transport seam — SMTP today, Gmail API later
+      smtp_provider.py     SMTP + dry run
+      mime.py              the message that goes on the wire
+    db/
+      models.py  session.py  repo.py
   cli.py
+  data/outbox.db           gitignored — SQLite, created on first run
   data/profile.json        gitignored — your real details
   data/resumes/            gitignored — your PDFs
   evals/cases/             labelled screenshots (Phase 1b)
@@ -104,8 +140,8 @@ frontend/                  Next.js dashboard (Phase 5)
 ## Roadmap
 
 - [x] **Phase 1** — pipeline core + CLI
+- [x] **Phase 2** — SMTP send with PDF attachment, dedupe, daily cap, send log
 - [ ] **Phase 1b** — eval set: 20–30 real screenshots with expected extractions
-- [ ] **Phase 2** — SMTP send with PDF attachment, dedupe, daily cap, send log
 - [ ] **Phase 3** — Telegram bot: forward a screenshot, approve with a button
 - [ ] **Phase 4** — IMAP reply poller, reply classification, drafted responses
 - [ ] **Phase 5** — Next.js dashboard: resume library, profile editor, application tracker

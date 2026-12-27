@@ -15,8 +15,14 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
+from app.config import settings
 from app.core.profile_store import ProfileError, load_profile
+from app.db.repo import recent_applications, stats
+from app.db.session import db_session
+from app.mail.provider import MailAuthError, MailError
+from app.mail.smtp_provider import DryRunProvider, SMTPProvider
 from app.pipeline.run import ApplicationPackage, run_pipeline
+from app.pipeline.send import SendBlocked, SendDecision, send_application
 
 app = typer.Typer(add_completion=False, help="Turn a job post into a reviewed application draft.")
 console = Console()
@@ -207,6 +213,179 @@ def profile_check() -> None:
             "[yellow]  missing (the drafter has less to work with):[/] "
             + ", ".join(missing)
         )
+
+
+def _confirm(decision: SendDecision, *, assume_yes: bool, dry_run: bool) -> bool:
+    """The last gate. Everything automated has already passed."""
+    if decision.notices:
+        console.print("[bold]Before you decide[/]")
+        for n in decision.notices:
+            console.print(f"  • {n}")
+        console.print()
+
+    console.print(
+        f"[dim]sent in the last 24h: {decision.sends_today}/{settings.max_sends_per_day}[/]"
+    )
+
+    if dry_run:
+        console.print("[cyan]dry run — nothing will leave the machine[/]")
+        return True
+    if assume_yes:
+        console.print("[yellow]--yes given, skipping the prompt[/]")
+        return True
+    if decision.needs_confirmation:
+        console.print(
+            "[bold yellow]The address was reconstructed rather than read outright. "
+            "Compare it against the screenshot before answering.[/]"
+        )
+    return typer.confirm("Send this email?", default=False)
+
+
+@app.command()
+def send(
+    images: list[Path] = typer.Argument(None, help="Screenshot path(s) of one post."),
+    text: str = typer.Option(None, "--text", "-t", help="Paste the post text instead."),
+    note: str = typer.Option(None, "--note", "-n", help="Context for the extractor."),
+    instruction: str = typer.Option(None, "--say", "-s", help="Extra instruction for the drafter."),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Build and show the real message, send nothing."
+    ),
+    assume_yes: bool = typer.Option(
+        False, "--yes", "-y", help="Skip the confirmation prompt. Use once you trust it."
+    ),
+) -> None:
+    """Draft an application and send it, after the guards and your confirmation."""
+    if not images and not text:
+        console.print("[red]Give a screenshot path, or --text with the post text.[/]")
+        raise typer.Exit(2)
+
+    provider = DryRunProvider() if dry_run else None
+    if provider is None:
+        try:
+            provider = SMTPProvider()
+        except MailAuthError as exc:
+            console.print(f"[red]{exc}[/]")
+            raise typer.Exit(1) from exc
+
+    source: str | list[Path] = text if text else list(images)
+
+    with console.status("[dim]reading the post…[/]"):
+        try:
+            pkg = run_pipeline(source, note=note, extra_instruction=instruction)
+        except ProfileError as exc:
+            console.print(f"[red]Profile problem:[/] {exc}")
+            raise typer.Exit(1) from exc
+
+    console.print()
+    _render_post(pkg)
+    if pkg.post.is_job_post:
+        _render_recipients(pkg)
+    _render_warnings(pkg)
+
+    if pkg.stopped_at == "validate":
+        console.print(
+            Panel(pkg.stop_reason or "", title="[bold red]Stopped[/]", border_style="red")
+        )
+        raise typer.Exit(1)
+
+    _render_draft(pkg)
+    _render_guard(pkg)
+
+    try:
+        record = send_application(
+            pkg,
+            provider,
+            confirm=lambda d: _confirm(d, assume_yes=assume_yes, dry_run=dry_run),
+            dry_run=dry_run,
+        )
+    except SendBlocked as exc:
+        console.print(Panel(str(exc), title="[bold red]Not sent[/]", border_style="red"))
+        console.print(f"\n[dim]cost: {pkg.spend.summary()}[/]")
+        raise typer.Exit(1) from exc
+    except MailError as exc:
+        console.print(Panel(str(exc), title="[bold red]Send failed[/]", border_style="red"))
+        console.print(f"\n[dim]cost: {pkg.spend.summary()}[/]")
+        raise typer.Exit(1) from exc
+
+    if dry_run:
+        raw = provider.last_message
+        console.print(
+            Panel(
+                (raw.as_string()[:2400] + "\n…") if raw else "",
+                title="[bold cyan]Message that would be sent[/]",
+                border_style="cyan",
+            )
+        )
+        console.print(
+            "[cyan]Dry run: nothing was sent and no application was recorded, so this "
+            "does not count against the daily cap or the duplicate check.[/]"
+        )
+    else:
+        console.print(
+            f"[bold green]✓ Sent[/] to {record.recipient_email}  "
+            f"[dim](application #{record.id})[/]"
+        )
+
+    console.print(f"[dim]cost: {pkg.spend.summary()}[/]")
+
+
+@app.command()
+def mail_check() -> None:
+    """Sign in to the mail server without sending anything."""
+    try:
+        provider = SMTPProvider()
+    except MailAuthError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(1) from exc
+
+    console.print(f"[dim]connecting to {provider.host}:{provider.port} as {provider.address}…[/]")
+    try:
+        provider.check_credentials()
+    except MailAuthError as exc:
+        console.print(f"[red]Sign-in rejected:[/] {exc}")
+        raise typer.Exit(1) from exc
+    except MailError as exc:
+        console.print(f"[red]Could not connect:[/] {exc}")
+        raise typer.Exit(1) from exc
+    console.print("[green]✓ Signed in. Mail is ready.[/]")
+
+
+@app.command(name="log")
+def show_log(limit: int = typer.Option(20, "--limit", "-l")) -> None:
+    """Recent applications, newest first."""
+    with db_session() as session:
+        rows = recent_applications(session, limit)
+        if not rows:
+            console.print("[dim]Nothing yet.[/]")
+            return
+        table = Table(box=None, padding=(0, 2, 0, 0))
+        table.add_column("#", justify="right")
+        table.add_column("when")
+        table.add_column("status")
+        table.add_column("company")
+        table.add_column("role")
+        table.add_column("to")
+        colours = {"sent": "green", "failed": "red", "sending": "yellow", "drafted": "dim"}
+        for r in rows:
+            when = (r.sent_at or r.created_at).strftime("%d %b %H:%M")
+            colour = colours.get(r.status, "white")
+            table.add_row(
+                str(r.id), when, f"[{colour}]{r.status}[/]",
+                r.company or "—", r.role_title or "—", r.recipient_email,
+            )
+        console.print(table)
+
+
+@app.command(name="stats")
+def show_stats() -> None:
+    """Totals, today's volume against the cap, and what it has cost."""
+    with db_session() as session:
+        data = stats(session)
+    console.print(f"applications : {data['total']}")
+    for status, count in sorted(data["by_status"].items()):
+        console.print(f"  {status:<10} {count}")
+    console.print(f"last 24h     : {data['sent_last_24h']}/{data['daily_cap']}")
+    console.print(f"model spend  : ${data['total_cost_usd']:.4f}")
 
 
 if __name__ == "__main__":
