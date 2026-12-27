@@ -28,6 +28,7 @@ from app.pipeline.replies import poll_user
 from app.pipeline.run import ApplicationPackage, run_pipeline
 from app.pipeline.send import SendBlocked, SendDecision, send_application
 from app.telegram.client import TelegramClient, TelegramError
+from app.telegram.notifier import notify_all
 
 app = typer.Typer(add_completion=False, help="Turn a job post into a reviewed application draft.")
 console = Console()
@@ -499,6 +500,9 @@ def check_replies(
     no_analysis: bool = typer.Option(
         False, "--no-analysis", help="Record replies without asking the model what they mean."
     ),
+    notify: bool = typer.Option(
+        False, "--notify", help="Also push anything new to the linked Telegram chat."
+    ),
 ) -> None:
     """Read the mailbox for replies to applications you have sent."""
     user = _local_user()
@@ -539,6 +543,16 @@ def check_replies(
             console.print(
                 Panel(suggested, title="[bold]Suggested reply[/]", border_style="blue")
             )
+
+    if notify:
+        with db_session() as session:
+            fresh = user_service.require(session, user.id)
+            pushed = notify_all(session, [fresh])
+        console.print(
+            f"[dim]telegram: {pushed.sent} pushed, {pushed.suppressed} kept quiet[/]"
+        )
+        for err in pushed.errors:
+            console.print(f"[yellow]! {err}[/]")
 
     if result.spend.calls:
         console.print(f"\n[dim]cost: {result.spend.summary()}[/]")
