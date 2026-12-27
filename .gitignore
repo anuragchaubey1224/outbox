@@ -36,3 +36,7 @@ backend/data/*.db-shm
 
 # Eval screenshots — other people's posts, kept local
 backend/evals/cases/screenshots/
+
+# Real eval cases carry recruiters' addresses: only the invented examples are public
+backend/evals/cases/*
+!backend/evals/cases/example-*.json
